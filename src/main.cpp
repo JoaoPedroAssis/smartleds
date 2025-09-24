@@ -142,18 +142,15 @@ void calculateFFT(void *parameters) {
 
     sound_analyzer->set_data(fft_input_buffer, item_byte_size);
     double * bands = sound_analyzer->get_bands();
-    int peak_idx = sound_analyzer->major_peak_idx();
+
 
     double bass = bands[BASS];
-    double high_medium = bands[HIGH_MID];
+
     double presence = bands[PRESENCE];
     double brilliance = bands[BRILLIANCE];
 
 
-    int hm_value = (int) sound_analyzer->mapd(high_medium, 0.0, 1.0, 0.0, 100.0);
-    int p_value = (int) sound_analyzer->mapd(presence, 0.0, 1.0, 0.0, 100.0);
-    int b_value = (int) sound_analyzer->mapd(brilliance, 0.0, 1.0, 0.0, 100.0);
-    
+
 
     int draw_bass = (int) sound_analyzer->mapd(bass, 0.0, 1.0, 0.0, 14.0);
 
@@ -161,21 +158,62 @@ void calculateFFT(void *parameters) {
       continue;
     }
 
-    uint16_t t = millis() / 5;
-    fill_noise16(leds, NUM_LEDS, 1, 0, peak_idx, 1, 0, peak_idx, t, 5 );
+    // Background: smooth noise tied to treble energy (less random, more reactive)
+    static float mid_smooth = 0.0f;
+    static float treble_smooth = 0.0f;
+    static uint16_t noise_time = 0;
+    static uint16_t sparkle_pos = NUM_LEDS / 2;
+    static int8_t sparkle_dir = 1;
 
+    double mid_raw = (bands[LOWER_MID] + bands[MID] + bands[HIGH_MID]) / 3.0;
+    double treble_raw = (presence + brilliance) / 2.0;
+
+    mid_smooth = 0.85f * mid_smooth + 0.15f * (float)mid_raw;
+    treble_smooth = 0.85f * treble_smooth + 0.15f * (float)treble_raw;
+
+    uint8_t noise_speed = (uint8_t) sound_analyzer->mapd(treble_smooth, 0.0, 1.0, 1.0, 8.0);
+    noise_time += noise_speed;
+
+    const uint8_t noise_scale = 25;
+    for (int i = 0; i < NUM_LEDS; i++) {
+      uint8_t n = inoise8(i * noise_scale, noise_time);
+      leds[i] = ColorFromPalette(PurplePallete, n, 80);
+    }
+
+    // Bass: mirrored red bars on the ends
     for (int i = 0; i < draw_bass; i++) {
       leds[i] = CRGB::Red;
-
       leds[NUM_LEDS - 1 - i] = CRGB::Red;
     }
 
-    if (b_value > 70) {
-      dots[random8(BASS_LEDS, NUM_LEDS - BASS_LEDS)] = CRGB::WhiteSmoke;
-    } else if (p_value > 75) {
-      dots[random8(BASS_LEDS, NUM_LEDS - BASS_LEDS)] = CRGB::WhiteSmoke;
-    } else if (hm_value > 75) {
-      dots[random8(BASS_LEDS, NUM_LEDS - BASS_LEDS)] = CRGB::WhiteSmoke;
+    // Mids: center-expanding bars, smoothed
+    int half = NUM_LEDS / 2;
+    int max_mid = half - BASS_LEDS;
+    int draw_mid = constrain((int) sound_analyzer->mapd(mid_smooth, 0.0, 1.0, 0.0, (double)max_mid), 0, max_mid);
+
+    for (int j = 0; j < draw_mid; j++) {
+      int left = half - 1 - j;
+      int right = half + j;
+      if (left >= BASS_LEDS && right < NUM_LEDS - BASS_LEDS) {
+        CRGB c = ColorFromPalette(GreenPallete, 180, 200);
+        leds[left] = c;
+        leds[right] = c;
+      }
+    }
+
+    // Treble sparkles: deterministic position sweeping across the mid section
+    uint8_t step = 1 + (uint8_t) sound_analyzer->mapd(treble_smooth, 0.0, 1.0, 1.0, 5.0);
+    sparkle_pos += sparkle_dir * step;
+    if (sparkle_pos >= (NUM_LEDS - BASS_LEDS)) {
+      sparkle_pos = NUM_LEDS - BASS_LEDS - 1;
+      sparkle_dir = -1;
+    } else if (sparkle_pos <= BASS_LEDS) {
+      sparkle_pos = BASS_LEDS + 1;
+      sparkle_dir = 1;
+    }
+    if (treble_smooth > 0.4f) {
+      dots[sparkle_pos] = CRGB::WhiteSmoke;
+      dots[NUM_LEDS - 1 - sparkle_pos] = CRGB::WhiteSmoke;
     }
     
     for (int i = BASS_LEDS; i < NUM_LEDS - BASS_LEDS; i++) {
